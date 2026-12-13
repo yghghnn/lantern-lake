@@ -1,0 +1,6 @@
+[
+  { "name": "01-lake-idle.png", "query": "?shot=idle&seed=1" },
+  { "name": "02-charging.png", "query": "?shot=charging&seed=1" },
+  { "name": "03-reeling.png", "query": "?shot=reeling&seed=1" },
+  { "name": "04-catch-log-shop.png", "query": "?shot=log&seed=1" }
+]
