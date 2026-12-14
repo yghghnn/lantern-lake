@@ -26,7 +26,7 @@
 <body>
 <div id="wrap">
   <h1>Lantern Lake — a tiny fishing day</h1>
-  <div class="sub">Hold <kbd>Space</kbd> (or mouse) to charge your cast, release to throw. When <b>!</b> pops, press again to hook. Then keep the fish inside the green zone with <kbd>←</kbd><kbd>→</kbd> until the reel bar fills. Sell your catch at the shop before the day ends.</div>
+  <div class="sub">Hold <kbd>Space</kbd> (mouse or touch) to charge your cast — farther casts reach rarer fish — release to throw. When <b>!</b> pops, press again to hook. Then keep the fish inside the green zone with <kbd>←</kbd><kbd>→</kbd> (or the on-screen arrows) until the reel bar fills. <b>Goal: earn 150 coins before the day ends at 20:00.</b> Consecutive catches build a streak bonus. Sell your catch at the shop, upgrade, and fill the catch log.</div>
   <canvas id="game" width="940" height="420"></canvas>
   <div id="msg">Press and hold Space to charge your cast.</div>
   <div id="hud">
@@ -36,10 +36,16 @@
     <span class="pill">Day time: <b id="clock">08:00</b></span>
     <span class="pill">Rod: <b id="rodname">Twig Rod</b></span>
     <span class="pill">Bait: <b id="baitname">Crumb</b></span>
+    <span class="pill">Goal: <b id="goal">0 / 150c</b></span>
+    <span class="pill">Streak: <b id="streak">0</b></span>
   </div>
   <div>
     <button id="sellBtn">Sell basket at shop</button>
     <button id="newDayBtn" disabled>Start next day</button>
+    <button id="pauseBtn">Pause</button>
+    <button id="muteBtn">Mute</button>
+    <button id="leftBtn">◀</button>
+    <button id="rightBtn">▶</button>
   </div>
   <div id="panels">
     <div class="panel"><h3>Catch log</h3><div id="log">Nothing yet. The lake is calm.</div></div>
@@ -82,11 +88,14 @@ let bob = {x:120,y:300}, castT = 0, castFrom = {x:150,y:250}, castTo = {x:400,y:
 let biteAt = 0, biteWindowEnd = 0;
 let fish = null, fishPos = 0.5, fishVel = 0, reel = 0, zonePos = 0.5;
 let ripples = [], caughtFlash = 0;
+let muted = false, paused = false, streak = 0, dayEarned = 0, bestFish = null, lastCatch = null;
+let castPower = 0, reelTime = 0, firstBiteDone = false;
+const DAY_GOAL = 150;
 const keys = {};
 const $ = id => document.getElementById(id);
 // ---------- audio (tiny beeps) ----------
 let AC = null;
-function beep(f, d){ try{ AC = AC || new (window.AudioContext||window.webkitAudioContext)();
+function beep(f, d){ if (muted) return; try{ AC = AC || new (window.AudioContext||window.webkitAudioContext)();
   const o = AC.createOscillator(), g = AC.createGain(); o.frequency.value = f; o.type='sine';
   g.gain.setValueAtTime(0.12, AC.currentTime); g.gain.exponentialRampToValueAtTime(0.001, AC.currentTime + d);
   o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime + d);}catch(e){} }
@@ -99,7 +108,7 @@ function logLine(t){ const el = $('log');
   if (basket.length===0 && el.dataset.empty!=='0'){ el.innerHTML=''; el.dataset.empty='0'; }
   const d = document.createElement('div'); d.textContent = t; el.prepend(d); }
 function pickFish(){
-  const boost = BAITS[baitIdx].rareBoost;
+  const boost = BAITS[baitIdx].rareBoost + castPower * 0.10; // farther casts reach rarer fish
   let pool = FISH.map(f=>({f, w: f.rarity + (f.price>=38 ? boost : 0)}));
   let tot = pool.reduce((s,p)=>s+p.w,0), r = Math.random()*tot;
   for (const p of pool){ r -= p.w; if (r<=0) return p.f; }
@@ -109,6 +118,8 @@ function refreshHud(){
   $('coins').textContent = coins; $('caught').textContent = basket.length;
   $('basketv').textContent = basketValue(); $('clock').textContent = fmtClock();
   $('rodname').textContent = RODS[rodIdx].name; $('baitname').textContent = BAITS[baitIdx].name;
+  $('goal').textContent = (dayEarned + basketValue()) + ' / ' + DAY_GOAL + 'c';
+  $('streak').textContent = streak;
   renderShop();
 }
 function renderShop(){
@@ -135,6 +146,7 @@ function release(){
   if (state==='charging'){
     state='flying'; castT=0;
     castFrom={x:150,y:250};
+    castPower = power;
     castTo={x: 240 + power*620, y: 300 + Math.random()*30};
     beep(320,.08);
   }
@@ -143,39 +155,56 @@ addEventListener('keydown', e=>{ if(e.code==='Space'){ e.preventDefault(); if(!e
   keys[e.code]=true; });
 addEventListener('keyup', e=>{ if(e.code==='Space'){ e.preventDefault(); release(); } keys[e.code]=false; });
 cv.addEventListener('mousedown', press); addEventListener('mouseup', release);
+cv.addEventListener('touchstart', e=>{ e.preventDefault(); press(); }, {passive:false});
+cv.addEventListener('touchend', e=>{ e.preventDefault(); release(); }, {passive:false});
+const bindHold = (id, code) => { const el = $(id);
+  const on = e=>{ e.preventDefault(); keys[code]=true; }, off = e=>{ e.preventDefault(); keys[code]=false; };
+  el.addEventListener('mousedown', on); el.addEventListener('mouseup', off); el.addEventListener('mouseleave', off);
+  el.addEventListener('touchstart', on, {passive:false}); el.addEventListener('touchend', off, {passive:false}); };
+bindHold('leftBtn','ArrowLeft'); bindHold('rightBtn','ArrowRight');
+$('pauseBtn').onclick = ()=>{ paused = !paused; $('pauseBtn').textContent = paused ? 'Resume' : 'Pause'; msg(paused ? 'Paused. The lake waits.' : 'Back to fishing.'); };
+$('muteBtn').onclick = ()=>{ muted = !muted; $('muteBtn').textContent = muted ? 'Unmute' : 'Mute'; };
+addEventListener('keydown', e=>{ if (e.code==='KeyP') $('pauseBtn').click(); });
 $('sellBtn').onclick = ()=>{
   if (!basket.length){ msg('Your basket is empty.'); return; }
-  const v = basketValue(); coins += v;
+  const v = basketValue(); coins += v; dayEarned += v;
   logLine('Sold '+basket.length+' fish for '+v+' coins.');
   basket = []; beep(880,.15); msg('Sold! +'+v+' coins.'); refreshHud();
 };
 $('newDayBtn').onclick = ()=>{
-  dayMin = 8*60; basket = []; state='idle'; $('newDayBtn').disabled = true;
+  dayMin = 8*60; basket = []; state='idle'; streak = 0; dayEarned = 0; bestFish = null; firstBiteDone = false; $('newDayBtn').disabled = true;
   $('log').innerHTML='A new morning on Lantern Lake.'; $('log').dataset.empty='1';
   msg('A new day. Hold Space to cast.'); refreshHud();
 };
 function hookFish(){
-  fish = pickFish(); state='reeling'; fishPos = 0.5; fishVel = 0; reel = 0; zonePos = 0.5;
+  fish = pickFish(); state='reeling'; fishPos = 0.5; fishVel = 0; reel = 0; zonePos = 0.5; reelTime = 0;
   beep(520,.1); msg('Hooked something! Keep it in the green zone with ← →.');
 }
 // ---------- update ----------
 let last = performance.now();
 function update(now){
   const dt = Math.min(0.05, (now-last)/1000); last = now;
+  if (paused){ draw(now); requestAnimationFrame(update); return; }
   if (state!=='dayend'){
     dayMin += dt*2; // 1 real second = 2 game minutes; day 08:00-20:00 = 6 min real
     if (dayMin >= 20*60){ dayMin = 20*60; state='dayend'; $('newDayBtn').disabled=false;
-      msg('The lanterns are lit. Day over — sell your basket, then start the next day.'); }
+      const total = dayEarned + basketValue();
+      const grade = total>=250?'S':total>=180?'A':total>=120?'B':total>=60?'C':'D';
+      const goalLine = total>=DAY_GOAL ? 'Goal reached!' : 'Goal missed by '+(DAY_GOAL-total)+'c.';
+      const bestLine = bestFish ? ' Best catch: '+bestFish.name+' ('+bestFish.value+'c).' : '';
+      msg('The lanterns are lit. Day over — you earned '+total+'c (grade '+grade+'). '+goalLine+bestLine+' Sell your basket, then start the next day.');
+      logLine('Day summary: '+total+'c earned, grade '+grade+'. '+goalLine+bestLine); refreshHud(); }
   }
   if (state==='charging'){ power += powerDir*dt*1.4; if(power>1){power=1;powerDir=-1;} if(power<0){power=0;powerDir=1;} }
   if (state==='flying'){ castT += dt*1.6;
     if (castT>=1){ state='waiting'; bob={x:castTo.x,y:castTo.y};
       biteAt = now + (1200 + Math.random()*2600) * BAITS[baitIdx].biteSpeed;
       ripples.push({x:bob.x,y:bob.y,r:4,a:1}); beep(200,.07); msg('The bobber settles… wait for the !'); } }
-  if (state==='waiting' && now>=biteAt){ state='bite'; biteWindowEnd = now + 900;
+  if (state==='waiting' && now>=biteAt){ state='bite'; biteWindowEnd = now + (firstBiteDone ? 900 : 1400); firstBiteDone = true;
     beep(980,.12); msg('! Press Space NOW to hook it!'); }
-  if (state==='bite' && now>biteWindowEnd){ state='idle'; msg('It slipped away. Cast again.'); }
+  if (state==='bite' && now>biteWindowEnd){ state='idle'; streak = 0; msg('It slipped away. Streak reset. Cast again.'); refreshHud(); }
   if (state==='reeling'){
+    reelTime += dt;
     // fish wanders; player moves zone
     fishVel += (Math.random()-0.5)*dt*2.2; fishVel *= 0.985; fishPos += fishVel*dt*1.6;
     if (fishPos<0.02){fishPos=0.02;fishVel=Math.abs(fishVel);} if (fishPos>0.98){fishPos=0.98;fishVel=-Math.abs(fishVel);}
@@ -187,14 +216,18 @@ function update(now){
     reel = Math.max(0, reel);
     if (reel>=1){
       const w = +(fish.wMin + Math.random()*(fish.wMax-fish.wMin)).toFixed(1);
-      const value = Math.max(1, Math.round(fish.price * (0.7 + w/fish.wMax*0.6)));
+      streak += 1;
+      const streakBonus = 1 + Math.min(streak-1, 5) * 0.1;
+      const value = Math.max(1, Math.round(fish.price * (0.7 + w/fish.wMax*0.6) * streakBonus));
+      lastCatch = {name: fish.name, w, value, streak};
+      if (!bestFish || value > bestFish.value) bestFish = {name: fish.name, value};
       basket.push({name:fish.name, w, value});
-      logLine(fish.name+' — '+w+' kg — worth '+value+'c');
-      msg('Caught a '+fish.name+' ('+w+' kg, '+value+'c)! Cast again or sell your basket.');
+      logLine(fish.name+' — '+w+' kg — worth '+value+'c'+(streak>1?' (streak x'+streak+')':''));
+      msg('Caught a '+fish.name+' ('+w+' kg, '+value+'c'+(streak>1?', streak x'+streak:'')+')! Cast again or sell your basket.');
       beep(660,.1); setTimeout(()=>beep(880,.12),90);
       state='idle'; caughtFlash = 1; refreshHud();
-    } else if (reel<=0 && Math.abs(fishPos-zonePos) > zone/2 && Math.random()<dt*0.25){
-      state='idle'; msg('The line went slack — it escaped. Cast again.'); beep(180,.15);
+    } else if (reelTime>4 && reel<=0 && Math.abs(fishPos-zonePos) > zone/2 && Math.random()<dt*0.25){
+      state='idle'; streak = 0; msg('The line went slack — it escaped. Streak reset. Cast again.'); beep(180,.15); refreshHud();
     }
   }
   ripples = ripples.filter(r=>r.a>0.02); ripples.forEach(r=>{ r.r+=dt*26; r.a-=dt*0.7; });
@@ -266,7 +299,12 @@ function draw(now){
     ctx.fillStyle='#eaf6ff'; ctx.font='13px Georgia';
     ctx.fillText('Reel progress — keep the white fish marker in the green zone (← →)', x0, y-18);
   }
-  if (caughtFlash>0){ ctx.fillStyle='rgba(255,235,150,'+(caughtFlash*0.25)+')'; ctx.fillRect(0,0,W,H); }
+  if (caughtFlash>0){ ctx.fillStyle='rgba(255,235,150,'+(caughtFlash*0.25)+')'; ctx.fillRect(0,0,W,H);
+    if (lastCatch){ ctx.fillStyle='rgba(11,34,51,.85)'; ctx.fillRect(W/2-190,120,380,86);
+      ctx.fillStyle='#ffd98a'; ctx.font='bold 26px Georgia'; ctx.textAlign='center';
+      ctx.fillText(lastCatch.name+'  +'+lastCatch.value+'c', W/2, 156);
+      ctx.fillStyle='#eaf6ff'; ctx.font='15px Georgia';
+      ctx.fillText(lastCatch.w+' kg'+(lastCatch.streak>1?' · streak x'+lastCatch.streak:''), W/2, 184); ctx.textAlign='left'; } }
   $('clock').textContent = fmtClock();
 }
 // Screenshot states driven by shots.json: ?shot=idle|charging|reeling|log.
